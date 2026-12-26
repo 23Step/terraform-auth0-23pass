@@ -90,6 +90,12 @@ resource "auth0_trigger_actions" "post_login" {
 - [`examples/oidc-connection-only`](examples/oidc-connection-only) — Minimal 23Pass Enterprise OIDC connection attached to an Auth0 application
 - [`examples/post-login-action-only`](examples/post-login-action-only) — High-assurance Strong 3FA + FIDO2 Hardware Key Post-Login Action only
 
+## Testing & CI Security
+
+- **Unit & contract tests (`tests/*.tftest.hcl`)**: Run `terraform test` or `tofu test` locally with zero credentials using inline `mock_provider "auth0" {}` blocks verifying OIDC back-channel + PKCE `S256`, `pass23:assurance` scope, `node22` Action rendering, safe `bind_to_post_login_trigger = false` default, and negative validation checks.
+- **Node 22 Post-Login Action runtime E2E (`tests/e2e-action/`)**: Run `node --test tests/e2e-action/test-post-login-action.mjs` (executed automatically on every PR in `.github/workflows/ci.yml`) to execute `onExecutePostLogin(event, api)` across `standard`/`strong`, country allowlist, and FIDO2 hardware key enforcement scenarios.
+- **Fork isolation & live sandbox E2E**: `.github/workflows/ci.yml` is 100% zero-secret and fork-safe (`permissions: { contents: read }`, `persist-credentials: false`, SHA-pinned Actions, never `pull_request_target`). Maintainer-only live Auth0 sandbox testing lives in `.github/workflows/e2e-live.yml` (`workflow_dispatch` only, `main`-only, protected `e2e-sandbox` Environment, `bind_to_post_login_trigger = false`, drift check, and guaranteed `if: always()` destroy).
+
 ## Companion 23Step Terraform Modules
 
 | Repository | Registry Source | Site Guard (Route Guard) | 3FA Login & Enterprise SSO |

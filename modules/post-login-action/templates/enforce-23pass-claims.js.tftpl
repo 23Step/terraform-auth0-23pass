@@ -1,0 +1,133 @@
+/**
+ * 23Pass Verified 3FA — Auth0 Post-Login Assurance Enforcement Action
+ * Managed by Terraform (23Step/terraform-auth0-23pass).
+ *
+ * Enforces minimum 23Pass kyc_strength tier, optional country allowlist, and
+ * optional FIDO2 hardware key (AAL3) requirement, then attaches verified claims
+ * to custom namespaced ID and Access tokens.
+ */
+
+const TARGET_CONNECTION = ${jsonencode(connection_name)};
+const ENFORCE_ALL_CONNECTIONS = ${jsonencode(enforce_all_connections)};
+const MIN_KYC_STRENGTH = ${jsonencode(min_kyc_strength)};
+const ALLOWED_COUNTRIES = ${jsonencode(allowed_countries)};
+const REQUIRE_HARDWARE_KEY = ${jsonencode(require_hardware_key)};
+const CLAIM_NAMESPACE = ${jsonencode(claim_namespace)};
+const DENY_MESSAGE_PREFIX = ${jsonencode(deny_message_prefix)};
+
+const STRENGTH_RANK = Object.freeze({
+  lite: 1,
+  standard: 2,
+  strong: 3,
+});
+
+function readClaim(user, claimName) {
+  if (!user || typeof user !== "object") {
+    return undefined;
+  }
+  if (user[claimName] !== undefined && user[claimName] !== null) {
+    return user[claimName];
+  }
+  if (
+    user.app_metadata &&
+    typeof user.app_metadata === "object" &&
+    user.app_metadata[claimName] !== undefined &&
+    user.app_metadata[claimName] !== null
+  ) {
+    return user.app_metadata[claimName];
+  }
+  return undefined;
+}
+
+function normalizeVerifiedFactors(raw) {
+  if (Array.isArray(raw)) {
+    return raw.map((item) => String(item).trim()).filter(Boolean);
+  }
+  if (typeof raw === "string" && raw.trim().length > 0) {
+    return raw
+      .split(/[\s,]+/)
+      .map((item) => item.trim())
+      .filter(Boolean);
+  }
+  return [];
+}
+
+function normalizeBoolean(raw, verifiedFactors) {
+  if (raw === true || raw === "true" || raw === 1) {
+    return true;
+  }
+  return verifiedFactors.includes("hardware_key");
+}
+
+/**
+ * Handler invoked by Auth0 during the post-login flow (Actions v3).
+ *
+ * @param {Event} event - Auth0 post-login event details.
+ * @param {PostLoginAPI} api - Auth0 post-login API methods.
+ */
+exports.onExecutePostLogin = async (event, api) => {
+  const activeConnection = event && event.connection ? event.connection.name : undefined;
+
+  if (!ENFORCE_ALL_CONNECTIONS && activeConnection !== TARGET_CONNECTION) {
+    return;
+  }
+
+  const user = event ? event.user : undefined;
+  const rawStrength = readClaim(user, "kyc_strength");
+  const kycStrength = typeof rawStrength === "string" ? rawStrength.trim().toLowerCase() : "";
+  const actualRank = STRENGTH_RANK[kycStrength] || 0;
+  const requiredRank = STRENGTH_RANK[MIN_KYC_STRENGTH] || 2;
+
+  if (actualRank < requiredRank) {
+    api.access.deny(
+      `$${DENY_MESSAGE_PREFIX}: required kyc_strength "$${MIN_KYC_STRENGTH}", received "$${kycStrength || "none"}".`
+    );
+    return;
+  }
+
+  const rawCountry = readClaim(user, "country");
+  const country = typeof rawCountry === "string" ? rawCountry.trim().toUpperCase() : "";
+
+  if (ALLOWED_COUNTRIES.length > 0 && (!country || !ALLOWED_COUNTRIES.includes(country))) {
+    api.access.deny(
+      `$${DENY_MESSAGE_PREFIX}: verified country "$${country || "unknown"}" is not permitted.`
+    );
+    return;
+  }
+
+  const verifiedFactors = normalizeVerifiedFactors(readClaim(user, "verified_factors"));
+  const hardwareKeyVerified = normalizeBoolean(
+    readClaim(user, "hardware_key_verified"),
+    verifiedFactors
+  );
+
+  if (REQUIRE_HARDWARE_KEY && !hardwareKeyVerified) {
+    api.access.deny(
+      `$${DENY_MESSAGE_PREFIX}: a verified FIDO2 hardware security key is required.`
+    );
+    return;
+  }
+
+  const rawLane = readClaim(user, "kyc_lane");
+  const kycLane = typeof rawLane === "string" && rawLane.trim().length > 0 ? rawLane.trim() : null;
+
+  const claimsToEmit = {
+    kyc_strength: kycStrength,
+    hardware_key_verified: hardwareKeyVerified,
+    verified_factors: verifiedFactors,
+  };
+
+  if (kycLane !== null) {
+    claimsToEmit.kyc_lane = kycLane;
+  }
+
+  if (country.length > 0) {
+    claimsToEmit.country = country;
+  }
+
+  for (const [key, value] of Object.entries(claimsToEmit)) {
+    const namespacedClaim = `$${CLAIM_NAMESPACE}$${key}`;
+    api.idToken.setCustomClaim(namespacedClaim, value);
+    api.accessToken.setCustomClaim(namespacedClaim, value);
+  }
+};
